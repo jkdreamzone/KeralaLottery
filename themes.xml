@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand">#0B6E4F</color>
+    <color name="brand_dark">#07513A</color>
+    <color name="gold">#F2B705</color>
+    <color name="panel">#FFFFFF</color>
+    <color name="ink">#1B1B1B</color>
+    <color name="muted">#5F6368</color>
+    <color name="win">#0B8A3E</color>
+    <color name="lose">#B3261E</color>
+
+    <style name="AppTheme" parent="Theme.MaterialComponents.Light.DarkActionBar">
+        <item name="colorPrimary">@color/brand</item>
+        <item name="colorPrimaryVariant">@color/brand_dark</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">@color/gold</item>
+        <item name="colorOnSecondary">#000000</item>
+    </style>
+</resources>

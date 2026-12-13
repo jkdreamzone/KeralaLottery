@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KL Ticket Scanner</string>
+    <string name="load_results">Load draw result</string>
+    <string name="open_pdf">Open result PDF</string>
+    <string name="type_number">Type number</string>
+    <string name="torch">Torch</string>
+    <string name="scan_next">Scan next ticket</string>
+    <string name="hint_scan">Point the camera at the ticket number or the barcode</string>
+    <string name="no_draw">No draw loaded yet. Tap \"Load draw result\" first.</string>
+    <string name="waiting">Waiting for a ticket</string>
+    <string name="camera_denied">Camera permission is needed to scan tickets.</string>
+    <string name="disclaimer">Not an official app. Always confirm a win with the official result before claiming.</string>
+</resources>
