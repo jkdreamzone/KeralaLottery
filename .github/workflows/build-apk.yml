@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,9 +26,23 @@ jobs:
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
 
       - name: Build debug APK
-        run: gradle --no-daemon assembleDebug
+        run: |
+          gradle --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk KLTicketScanner.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: KLTicketScanner-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: KLTicketScanner.apk
+
+      # A release gives a direct download link that works on a phone without signing in
+      - name: Publish as the latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest KLTicketScanner.apk \
+            --title "KL Ticket Scanner (latest build)" \
+            --notes "Built from commit ${GITHUB_SHA::7}. Download KLTicketScanner.apk and open it on your phone." \
+            --latest
