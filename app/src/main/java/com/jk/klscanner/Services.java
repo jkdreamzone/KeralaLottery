@@ -34,7 +34,7 @@ final class Services {
     static synchronized ResultRepository repo(Context c) {
         if (repo == null) {
             Context app = c.getApplicationContext();
-            repo = new ResultRepository(new File(app.getFilesDir(), "results"),
+            repo = new ResultRepository(new File(app.getFilesDir(), "results-v2"),
                     AndroidIo.fetcher(), AndroidIo.pdfReader(app), Sources.all());
         }
         return repo;
@@ -42,9 +42,31 @@ final class Services {
 
     static synchronized TicketStore store(Context c) {
         if (store == null) {
-            store = new TicketStore(new File(c.getApplicationContext().getFilesDir(), "tickets.txt"));
+            Context app = c.getApplicationContext();
+            store = new TicketStore(new File(app.getFilesDir(), "tickets.txt"));
+            fixEarlyResults(app, store);
         }
         return store;
+    }
+
+    /**
+     * Version 1 could read a draw's page before the draw was held. Tickets it
+     * decided in the last few days go back to waiting and are checked again.
+     */
+    private static void fixEarlyResults(Context app, TicketStore store) {
+        android.content.SharedPreferences prefs =
+                app.getSharedPreferences("kl_scanner", Context.MODE_PRIVATE);
+        if (prefs.getBoolean("recheck_v2_done", false)) return;
+        long cutoff = System.currentTimeMillis() - 4L * 24 * 60 * 60 * 1000;
+        for (TicketStore.Ticket t : store.all()) {
+            if (t.hasDraw() && t.added > cutoff && !TicketStore.WAITING.equals(t.status)) {
+                t.status = TicketStore.WAITING;
+                t.message = "";
+                t.notified = false;
+                store.put(t);
+            }
+        }
+        prefs.edit().putBoolean("recheck_v2_done", true).apply();
     }
 
     // ---------- background checks ----------

@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Calendar;
+import java.util.TimeZone;
+import java.util.function.LongSupplier;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -31,6 +33,8 @@ public final class ResultRepository {
         public final boolean notYet;      // draw not published yet
         /** True when the draw was not read off the ticket and the latest matching draw was used. */
         public boolean guessed;
+        /** When a guessed ticket was put on the upcoming draw: the last draw already held. */
+        public Draw previous;
 
         Outcome(ResultData r, Draw d, String problem, boolean notYet) {
             this.result = r; this.draw = d; this.problem = problem; this.notYet = notYet;
@@ -38,6 +42,16 @@ public final class ResultRepository {
     }
 
     private static final long LIST_TTL_MS = 20 * 60 * 1000;
+    private static final TimeZone IST = TimeZone.getTimeZone("Asia/Kolkata");
+    /**
+     * Results sites put up a page for each draw before it is held (often with an
+     * older result on it) and fill it in during the 3 PM draw. A result is only
+     * trusted from 4:30 PM IST on the draw day.
+     */
+    private static final int FINAL_HOUR = 16, FINAL_MINUTE = 30;
+
+    /** Current time; replaceable in tests. */
+    public LongSupplier clock = System::currentTimeMillis;
 
     private final File cacheDir;
     private final Sources.Fetcher fetcher;
@@ -65,7 +79,7 @@ public final class ResultRepository {
     /** Blocking. Call from a background thread. */
     public synchronized Outcome find(Draw hint, String series) {
         Outcome o = findInner(hint, series);
-        if (o.result != null && (hint == null || !hint.hasCode())) o.guessed = true;
+        if ((o.result != null || o.notYet) && (hint == null || !hint.hasCode())) o.guessed = true;
         return o;
     }
 
@@ -77,18 +91,29 @@ public final class ResultRepository {
         return new Outcome(null, draw, "Result not available yet from any source.", false);
     }
 
-    /** The draw after the newest published one for this lottery, e.g. KR-780. */
+    /**
+     * The next draw of this lottery: the listed draw that has not been held yet,
+     * or else the one after the newest listed draw (e.g. KR-780).
+     */
     public synchronized Draw nextDraw(String letters) {
         int highest = -1;
         String name = null;
+        Draw upcoming = null;
         for (Sources.Source s : sources) {
             for (Sources.Entry e : list(s)) {
-                if (letters.equals(e.draw.letters) && e.draw.number > highest) {
+                if (!letters.equals(e.draw.letters)) continue;
+                if (e.draw.number > highest) {
                     highest = e.draw.number;
                     name = e.draw.name;
                 }
+                String date = dateOf(e.draw);
+                if (date != null && beforeFinal(date)
+                        && (upcoming == null || e.draw.number > upcoming.number)) {
+                    upcoming = e.draw;
+                }
             }
         }
+        if (upcoming != null) return upcoming;
         if (highest < 0) return null;
         Draw d = new Draw();
         d.letters = letters;
@@ -143,14 +168,38 @@ public final class ResultRepository {
         return null;
     }
 
-    /** Newest draws first; the first one whose series include the ticket's wins. */
+    /**
+     * Newest draws first; the first held draw whose series include the ticket's
+     * identifies the lottery. If that lottery has a draw coming up today that is
+     * not decided yet, a freshly scanned ticket is most likely for it.
+     */
     private Outcome bySeries(String series, Draw hint) {
+        // Draws listed but not decided yet, newest per lottery
+        Map<String, Draw> upcoming = new HashMap<>();
+        for (Sources.Source s : sources) {
+            for (Sources.Entry e : list(s)) {
+                String date = dateOf(e.draw);
+                if (date == null || !beforeFinal(date)) continue;
+                Draw u = upcoming.get(e.draw.letters);
+                if (u == null || e.draw.number > u.number) upcoming.put(e.draw.letters, e.draw);
+            }
+        }
         int checked = 0;
         for (Sources.Source s : sources) {
             for (Sources.Entry e : list(s)) {
-                if (checked++ >= 10) break;
+                if (checked >= 10) break;
+                String date = dateOf(e.draw);
+                if (date != null && beforeFinal(date)) continue;
+                checked++;
                 ResultData r = load(e.draw);
                 if (r != null && r.seriesLetters().contains(series)) {
+                    Draw next = upcoming.get(e.draw.letters);
+                    if (next != null && next.number > e.draw.number) {
+                        Outcome o = new Outcome(null, next, null, true);
+                        o.guessed = true;
+                        o.previous = e.draw;
+                        return o;
+                    }
                     return new Outcome(r, e.draw, null, false);
                 }
             }
@@ -169,19 +218,47 @@ public final class ResultRepository {
             }
         }
         if (highest >= 0 && d.number > highest) return true;
-        if (d.date != null) {
-            Calendar now = Calendar.getInstance();
-            String today = String.format(Locale.ROOT, "%02d-%02d-%d",
-                    now.get(Calendar.DAY_OF_MONTH), now.get(Calendar.MONTH) + 1, now.get(Calendar.YEAR));
-            return today.equals(d.date) && now.get(Calendar.HOUR_OF_DAY) < 17;
+        String date = dateOf(d);
+        return date != null && beforeFinal(date);
+    }
+
+    /** The draw date, from the ticket or from the listings. */
+    private String dateOf(Draw d) {
+        if (d.date != null) return d.date;
+        if (!d.hasCode()) return null;
+        for (Sources.Source s : sources) {
+            for (Sources.Entry e : list(s)) {
+                if (e.draw.code().equals(d.code()) && e.draw.date != null) return e.draw.date;
+            }
         }
-        return false;
+        return null;
+    }
+
+    /** True before 4:30 PM IST on the given draw date (and for future dates). */
+    boolean beforeFinal(String date) {
+        Long t = finalTime(date);
+        return t != null && clock.getAsLong() < t;
+    }
+
+    private static Long finalTime(String date) {
+        try {
+            String[] p = date.split("-");
+            Calendar c = Calendar.getInstance(IST);
+            c.clear();
+            c.set(Integer.parseInt(p[2]), Integer.parseInt(p[1]) - 1, Integer.parseInt(p[0]),
+                    FINAL_HOUR, FINAL_MINUTE, 0);
+            return c.getTimeInMillis();
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     // ---------- loading and cross-checking ----------
 
     private ResultData load(Draw d) {
         String code = d.code();
+        String date = dateOf(d);
+        if (date != null && beforeFinal(date)) return null; // not decided yet
         ResultData r = memory.get(code);
         if (r != null) return r;
         r = readCache(code);
@@ -208,11 +285,28 @@ public final class ResultRepository {
             break;
         }
         if (first == null) return null;
+        if (isStale(d, date, first)) return null;
         memory.put(code, first);
         // Unconfirmed results are kept for this session only, so a later
         // check can still pick up the second source.
         if (!first.confirmedBy.isEmpty() && !first.disputed) writeCache(code, first);
         return first;
+    }
+
+    /**
+     * A fresh draw whose 1st prize equals the previous draw's is a page that has
+     * not been updated yet. Only checked for draws from the last few days.
+     */
+    private boolean isStale(Draw d, String date, ResultData r) {
+        Long t = date == null ? null : finalTime(date);
+        if (t == null || clock.getAsLong() - t > 4L * 24 * 60 * 60 * 1000 || d.number <= 1) {
+            return false;
+        }
+        Draw prev = new Draw();
+        prev.letters = d.letters;
+        prev.number = d.number - 1;
+        ResultData p = load(prev);
+        return p != null && !p.firstPrize().isEmpty() && p.firstPrize().equals(r.firstPrize());
     }
 
     private ResultData fetchFrom(Sources.Source s, Draw d) {

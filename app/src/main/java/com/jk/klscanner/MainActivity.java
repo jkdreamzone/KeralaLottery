@@ -289,7 +289,8 @@ public class MainActivity extends AppCompatActivity {
         if (o.result == null) {
             verdictText.setTextColor(ContextCompat.getColor(this, R.color.muted));
             if (o.notYet) {
-                verdictText.setText("Result for " + o.draw.describe()
+                verdictText.setText((o.guessed ? "Draw not read from the ticket, so it is taken "
+                        + "as today's draw. " : "") + "Result for " + o.draw.describe()
                         + " is not out yet. Saved to My tickets: you will get a notification"
                         + " when the result is out.");
             } else {
@@ -349,6 +350,19 @@ public class MainActivity extends AppCompatActivity {
             btnAlt.setText("My ticket is for the next draw (" + next.code() + ")");
             btnAlt.setVisibility(View.VISIBLE);
             btnAlt.setOnClickListener(v -> moveToDraw(next));
+        } else if (o.notYet && o.previous != null) {
+            Draw prev = o.previous;
+            btnAlt.setText("My ticket is for the last draw (" + prev.code() + ")");
+            btnAlt.setVisibility(View.VISIBLE);
+            btnAlt.setOnClickListener(v -> {
+                store.remove(t.key());
+                Draw exact = new Draw();
+                exact.letters = prev.letters;
+                exact.number = prev.number;
+                exact.date = prev.date;
+                exact.name = prev.name;
+                showTicket(series, number, "Checked against " + prev.code(), exact);
+            });
         }
         updateTicketsButton();
     }

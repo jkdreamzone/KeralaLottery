@@ -9,11 +9,13 @@
     <color name="win">#0B8A3E</color>
     <color name="lose">#B3261E</color>
 
-    <style name="AppTheme" parent="Theme.MaterialComponents.Light.DarkActionBar">
+    <style name="Base.AppTheme" parent="Theme.MaterialComponents.Light.DarkActionBar">
         <item name="colorPrimary">@color/brand</item>
         <item name="colorPrimaryVariant">@color/brand_dark</item>
         <item name="colorOnPrimary">#FFFFFF</item>
         <item name="colorSecondary">@color/gold</item>
         <item name="colorOnSecondary">#000000</item>
     </style>
+
+    <style name="AppTheme" parent="Base.AppTheme" />
 </resources>
