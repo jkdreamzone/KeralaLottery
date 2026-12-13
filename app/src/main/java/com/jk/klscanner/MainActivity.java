@@ -1,6 +1,8 @@
 package com.jk.klscanner;
 
 import android.Manifest;
+import android.content.Intent;
+import android.os.Build;
 import android.content.pm.PackageManager;
 import android.media.Image;
 import android.os.Bundle;
@@ -42,7 +44,6 @@ import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 
-import java.io.File;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -51,7 +52,7 @@ public class MainActivity extends AppCompatActivity {
 
     private PreviewView previewView;
     private TextView drawText, numberText, verdictText, rawText;
-    private Button btnNext;
+    private Button btnNext, btnAlt, btnTickets;
 
     private ExecutorService cameraExecutor;
     private ExecutorService workExecutor;
@@ -66,7 +67,11 @@ public class MainActivity extends AppCompatActivity {
     private int ocrHits = 0;
 
     private ActivityResultLauncher<String> permissionLauncher;
+    private ActivityResultLauncher<String> notifyPermission;
     private ResultRepository repository;
+    private TicketStore store;
+    /** The ticket currently on screen, as saved in My tickets. */
+    private TicketStore.Ticket current;
 
     /** Draw details read from recent camera frames (lottery name, draw number, date). */
     private Draw seenDraw = new Draw();
@@ -85,6 +90,8 @@ public class MainActivity extends AppCompatActivity {
         verdictText = findViewById(R.id.verdictText);
         rawText = findViewById(R.id.rawText);
         btnNext = findViewById(R.id.btnNext);
+        btnAlt = findViewById(R.id.btnAlt);
+        btnTickets = findViewById(R.id.btnTickets);
 
         cameraExecutor = Executors.newSingleThreadExecutor();
         workExecutor = Executors.newSingleThreadExecutor();
@@ -97,9 +104,15 @@ public class MainActivity extends AppCompatActivity {
                     else Toast.makeText(this, R.string.camera_denied, Toast.LENGTH_LONG).show();
                 });
 
-        repository = new ResultRepository(new File(getFilesDir(), "results"),
-                AndroidIo.fetcher(), AndroidIo.pdfReader(this), Sources.all());
+        notifyPermission = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(), granted -> { });
+        repository = Services.repo(this);
+        store = Services.store(this);
         workExecutor.execute(repository::warmUp);
+        Services.schedule(this);
+        Services.checkSoon(this);
+
+        btnTickets.setOnClickListener(v -> startActivity(new Intent(this, MyTicketsActivity.class)));
 
         findViewById(R.id.btnManual).setOnClickListener(v -> askManual());
         findViewById(R.id.btnTorch).setOnClickListener(v -> toggleTorch());
@@ -111,6 +124,17 @@ public class MainActivity extends AppCompatActivity {
         } else {
             permissionLauncher.launch(Manifest.permission.CAMERA);
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        updateTicketsButton();
+    }
+
+    private void updateTicketsButton() {
+        int waiting = store.waitingCount();
+        btnTickets.setText(waiting > 0 ? "My tickets (" + waiting + " waiting)" : "My tickets");
     }
 
     @Override
@@ -246,12 +270,17 @@ public class MainActivity extends AppCompatActivity {
                 : "Finding the draw for this ticket...");
         drawText.setText("");
         btnNext.setVisibility(View.VISIBLE);
+        btnAlt.setVisibility(View.GONE);
+        current = null;
 
         workExecutor.execute(() -> {
             ResultRepository.Outcome o = repository.find(hint, series);
+            Draw next = o.guessed && o.draw != null && o.draw.letters != null
+                    ? repository.nextDraw(o.draw.letters) : null;
             runOnUiThread(() -> {
                 if (id != scanId) return; // a newer scan has started
                 showOutcome(o, series, number);
+                save(o, series, number, next);
             });
         });
     }
@@ -261,7 +290,8 @@ public class MainActivity extends AppCompatActivity {
             verdictText.setTextColor(ContextCompat.getColor(this, R.color.muted));
             if (o.notYet) {
                 verdictText.setText("Result for " + o.draw.describe()
-                        + " is not out yet. Draws are at 3 PM; results usually by 4:30 PM.");
+                        + " is not out yet. Saved to My tickets: you will get a notification"
+                        + " when the result is out.");
             } else {
                 verdictText.setText(o.problem);
             }
@@ -270,7 +300,9 @@ public class MainActivity extends AppCompatActivity {
         ResultData r = o.result;
         TicketChecker.Verdict v = TicketChecker.check(r, series, number);
         verdictText.setTextColor(ContextCompat.getColor(this, v.won ? R.color.win : R.color.lose));
-        verdictText.setText(v.message);
+        verdictText.setText(o.guessed
+                ? "If your ticket is for " + o.draw.describe() + ": " + v.message
+                : v.message);
 
         StringBuilder info = new StringBuilder(o.draw.describe());
         info.append("\nSource: ").append(r.source);
@@ -282,7 +314,67 @@ public class MainActivity extends AppCompatActivity {
         } else {
             info.append(" (only one source available right now)");
         }
+        if (o.guessed) {
+            info.insert(0, "Draw not read from the ticket; checked against the latest "
+                    + "matching draw.\n");
+        }
         drawText.setText(info.toString());
+    }
+
+    /** Every scanned ticket goes into My tickets. */
+    private void save(ResultRepository.Outcome o, String series, String number, Draw next) {
+        TicketStore.Ticket t = new TicketStore.Ticket();
+        t.series = series;
+        t.number = number;
+        t.added = System.currentTimeMillis();
+        if (o.draw != null) t.setDraw(o.draw);
+
+        if (o.result != null) {
+            TicketUpdater.apply(t, o.result, o.draw);
+        } else if (o.draw != null && o.draw.hasCode()) {
+            // Not out yet, or no source reachable: the background check will retry
+            t.status = TicketStore.WAITING;
+            if (!o.notYet) {
+                verdictText.append("\nSaved to My tickets. It will be checked again automatically.");
+            }
+            askNotificationPermission();
+        } else {
+            return; // draw unknown: nothing useful to save
+        }
+        store.put(t);
+        current = t;
+        Services.schedule(this);
+
+        if (next != null && o.result != null) {
+            btnAlt.setText("My ticket is for the next draw (" + next.code() + ")");
+            btnAlt.setVisibility(View.VISIBLE);
+            btnAlt.setOnClickListener(v -> moveToDraw(next));
+        }
+        updateTicketsButton();
+    }
+
+    private void moveToDraw(Draw next) {
+        if (current == null) return;
+        String oldKey = current.key();
+        current.setDraw(next);
+        current.status = TicketStore.WAITING;
+        current.message = "";
+        store.replace(oldKey, current);
+        btnAlt.setVisibility(View.GONE);
+        verdictText.setTextColor(ContextCompat.getColor(this, R.color.muted));
+        verdictText.setText("Saved for " + next.describe()
+                + ". You will get a notification when the result is out.");
+        drawText.setText("");
+        Services.schedule(this);
+        askNotificationPermission();
+        updateTicketsButton();
+    }
+
+    private void askNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this,
+                Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS);
+        }
     }
 
     private void resume() {
@@ -292,6 +384,8 @@ public class MainActivity extends AppCompatActivity {
         seenDraw = new Draw();
         seenDrawAt = 0;
         scanId++;
+        btnAlt.setVisibility(View.GONE);
+        current = null;
         drawText.setText("");
         numberText.setText(R.string.waiting);
         verdictText.setText("");

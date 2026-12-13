@@ -29,6 +29,8 @@ public final class ResultRepository {
         public final Draw draw;           // the draw that was checked
         public final String problem;      // shown when result is null
         public final boolean notYet;      // draw not published yet
+        /** True when the draw was not read off the ticket and the latest matching draw was used. */
+        public boolean guessed;
 
         Outcome(ResultData r, Draw d, String problem, boolean notYet) {
             this.result = r; this.draw = d; this.problem = problem; this.notYet = notYet;
@@ -62,6 +64,40 @@ public final class ResultRepository {
 
     /** Blocking. Call from a background thread. */
     public synchronized Outcome find(Draw hint, String series) {
+        Outcome o = findInner(hint, series);
+        if (o.result != null && (hint == null || !hint.hasCode())) o.guessed = true;
+        return o;
+    }
+
+    /** For a saved ticket whose draw is known: no guessing, no switching draws. */
+    public synchronized Outcome findExact(Draw draw) {
+        ResultData r = load(draw);
+        if (r != null) return new Outcome(r, draw, null, false);
+        if (isNotYet(draw)) return new Outcome(null, draw, null, true);
+        return new Outcome(null, draw, "Result not available yet from any source.", false);
+    }
+
+    /** The draw after the newest published one for this lottery, e.g. KR-780. */
+    public synchronized Draw nextDraw(String letters) {
+        int highest = -1;
+        String name = null;
+        for (Sources.Source s : sources) {
+            for (Sources.Entry e : list(s)) {
+                if (letters.equals(e.draw.letters) && e.draw.number > highest) {
+                    highest = e.draw.number;
+                    name = e.draw.name;
+                }
+            }
+        }
+        if (highest < 0) return null;
+        Draw d = new Draw();
+        d.letters = letters;
+        d.number = highest + 1;
+        d.name = name;
+        return d;
+    }
+
+    private Outcome findInner(Draw hint, String series) {
         Draw target = resolveDraw(hint);
 
         if (target != null && target.hasCode()) {
