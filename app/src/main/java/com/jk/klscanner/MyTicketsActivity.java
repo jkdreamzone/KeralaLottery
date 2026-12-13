@@ -85,7 +85,7 @@ public class MyTicketsActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
 
-        checkNow.setOnClickListener(v -> checkNow());
+        checkNow.setOnClickListener(v -> checkNow(false));
         clear.setOnClickListener(v -> { store.removeChecked(); refresh(); });
     }
 
@@ -93,6 +93,7 @@ public class MyTicketsActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         refresh();
+        if (store.waitingCount() > 0) checkNow(true);
     }
 
     @Override
@@ -108,7 +109,8 @@ public class MyTicketsActivity extends AppCompatActivity {
         empty.setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
-    private void checkNow() {
+    private void checkNow(boolean quiet) {
+        if (!checkNow.isEnabled()) return; // a check is already running
         if (store.waitingCount() == 0) {
             Toast.makeText(this, "No tickets are waiting for a result.", Toast.LENGTH_SHORT).show();
             return;
@@ -121,10 +123,12 @@ public class MyTicketsActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 checkNow.setEnabled(true);
                 checkNow.setText("Check now");
-                Toast.makeText(this, decided.isEmpty()
-                                ? "No new results yet."
-                                : decided.size() + " ticket(s) updated.",
-                        Toast.LENGTH_SHORT).show();
+                if (!quiet || !decided.isEmpty()) {
+                    Toast.makeText(this, decided.isEmpty()
+                                    ? "No new results yet."
+                                    : decided.size() + " ticket(s) updated.",
+                            Toast.LENGTH_SHORT).show();
+                }
                 refresh();
                 Services.schedule(this);
             });

@@ -32,7 +32,14 @@ public final class TicketUpdater {
                 apply(t, o.result, o.draw);
                 store.put(t);
                 decided.add(t);
-            } else if (!o.notYet && now - t.added > GIVE_UP_MS) {
+            } else if (o.draw != null && ((t.date.isEmpty() && o.draw.date != null)
+                    || (t.name.isEmpty() && o.draw.name != null))) {
+                // Still waiting, but now shows its draw date and lottery name
+                if (t.date.isEmpty() && o.draw.date != null) t.date = o.draw.date;
+                if (t.name.isEmpty() && o.draw.name != null) t.name = o.draw.name;
+                store.put(t);
+            }
+            if (o.result == null && !o.notYet && now - t.added > GIVE_UP_MS) {
                 t.status = TicketStore.UNKNOWN;
                 t.message = "Couldn't find this draw's result. Check it manually.";
                 store.put(t);

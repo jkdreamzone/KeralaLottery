@@ -79,12 +79,14 @@ public final class ResultRepository {
     /** Blocking. Call from a background thread. */
     public synchronized Outcome find(Draw hint, String series) {
         Outcome o = findInner(hint, series);
+        fillDate(o.draw);
         if ((o.result != null || o.notYet) && (hint == null || !hint.hasCode())) o.guessed = true;
         return o;
     }
 
     /** For a saved ticket whose draw is known: no guessing, no switching draws. */
     public synchronized Outcome findExact(Draw draw) {
+        fillDate(draw);
         ResultData r = load(draw);
         if (r != null) return new Outcome(r, draw, null, false);
         if (isNotYet(draw)) return new Outcome(null, draw, null, true);
@@ -220,6 +222,22 @@ public final class ResultRepository {
         if (highest >= 0 && d.number > highest) return true;
         String date = dateOf(d);
         return date != null && beforeFinal(date);
+    }
+
+    /** Adds the draw date (and lottery name) from the listings when the ticket did not show them. */
+    private void fillDate(Draw d) {
+        if (d == null || !d.hasCode()) return;
+        if (d.date == null) d.date = dateOf(d);
+        if (d.name == null) {
+            for (Sources.Source s : sources) {
+                for (Sources.Entry e : list(s)) {
+                    if (e.draw.code().equals(d.code()) && e.draw.name != null) {
+                        d.name = e.draw.name;
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     /** The draw date, from the ticket or from the listings. */
