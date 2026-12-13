@@ -18,7 +18,7 @@
 
         <View
             android:layout_width="match_parent"
-            android:layout_height="120dp"
+            android:layout_height="230dp"
             android:layout_gravity="center"
             android:layout_marginStart="28dp"
             android:layout_marginEnd="28dp"
@@ -59,7 +59,7 @@
             android:id="@+id/drawText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/no_draw"
+            android:text="Results are fetched automatically for the draw on each ticket."
             android:textColor="@color/muted"
             android:textSize="13sp" />
 
@@ -98,31 +98,6 @@
             android:text="@string/scan_next"
             android:visibility="gone" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnResults"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:text="@string/load_results"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btnPdf"
-                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:text="@string/open_pdf"
-                android:textSize="12sp" />
-        </LinearLayout>
 
         <Button
             android:id="@+id/btnManual"

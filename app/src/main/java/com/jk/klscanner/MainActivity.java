@@ -1,10 +1,8 @@
 package com.jk.klscanner;
 
 import android.Manifest;
-import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.media.Image;
-import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.util.Size;
@@ -12,6 +10,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -43,7 +42,7 @@ import com.google.mlkit.vision.text.TextRecognition;
 import com.google.mlkit.vision.text.TextRecognizer;
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
 
-import java.io.InputStream;
+import java.io.File;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -67,7 +66,13 @@ public class MainActivity extends AppCompatActivity {
     private int ocrHits = 0;
 
     private ActivityResultLauncher<String> permissionLauncher;
-    private ActivityResultLauncher<String[]> pdfPicker;
+    private ResultRepository repository;
+
+    /** Draw details read from recent camera frames (lottery name, draw number, date). */
+    private Draw seenDraw = new Draw();
+    private long seenDrawAt = 0;
+    /** Increases on every new scan so a slow lookup cannot overwrite a newer ticket. */
+    private int scanId = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -92,13 +97,10 @@ public class MainActivity extends AppCompatActivity {
                     else Toast.makeText(this, R.string.camera_denied, Toast.LENGTH_LONG).show();
                 });
 
-        pdfPicker = registerForActivityResult(
-                new ActivityResultContracts.OpenDocument(), this::importPdf);
+        repository = new ResultRepository(new File(getFilesDir(), "results"),
+                AndroidIo.fetcher(), AndroidIo.pdfReader(this), Sources.all());
+        workExecutor.execute(repository::warmUp);
 
-        findViewById(R.id.btnResults).setOnClickListener(
-                v -> startActivity(new Intent(this, ResultsActivity.class)));
-        findViewById(R.id.btnPdf).setOnClickListener(
-                v -> pdfPicker.launch(new String[] {"application/pdf"}));
         findViewById(R.id.btnManual).setOnClickListener(v -> askManual());
         findViewById(R.id.btnTorch).setOnClickListener(v -> toggleTorch());
         btnNext.setOnClickListener(v -> resume());
@@ -109,17 +111,6 @@ public class MainActivity extends AppCompatActivity {
         } else {
             permissionLauncher.launch(Manifest.permission.CAMERA);
         }
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        refreshDraw();
-    }
-
-    private void refreshDraw() {
-        String title = ResultStore.title(this);
-        drawText.setText(title == null ? getString(R.string.no_draw) : "Checking against: " + title);
     }
 
     @Override
@@ -215,6 +206,14 @@ public class MainActivity extends AppCompatActivity {
 
         // 2. Printed number via on-device text recognition. Needs two matching frames.
         if (text != null) {
+            Draw d = Draw.find(text.getText());
+            if (d.letters != null || d.date != null) {
+                if (System.currentTimeMillis() - seenDrawAt > 8000) seenDraw = new Draw();
+                Draw better = d;
+                better.merge(seenDraw);
+                seenDraw = better;
+                seenDrawAt = System.currentTimeMillis();
+            }
             String[] ticket = TicketChecker.extract(text.getText());
             if (ticket != null) {
                 String key = ticket[0] + ticket[1];
@@ -230,27 +229,70 @@ public class MainActivity extends AppCompatActivity {
     // ---------- Result display ----------
 
     private void showTicket(String series, String number, String source) {
+        Draw hint = new Draw();
+        if (System.currentTimeMillis() - seenDrawAt < 8000) hint.merge(seenDraw);
+        showTicket(series, number, source, hint);
+    }
+
+    private void showTicket(String series, String number, String source, Draw hint) {
         paused = true;
+        final int id = ++scanId;
         previewView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         numberText.setText(series + " " + number);
         rawText.setText(source);
-
-        String result = ResultStore.load(this);
-        if (result == null) {
-            verdictText.setTextColor(ContextCompat.getColor(this, R.color.muted));
-            verdictText.setText(R.string.no_draw);
-        } else {
-            TicketChecker.Verdict v = TicketChecker.check(result, series, number);
-            verdictText.setTextColor(ContextCompat.getColor(this, v.won ? R.color.win : R.color.lose));
-            verdictText.setText(v.message);
-        }
+        verdictText.setTextColor(ContextCompat.getColor(this, R.color.muted));
+        verdictText.setText(hint.letters != null || hint.date != null
+                ? "Checking " + hint.describe() + "..."
+                : "Finding the draw for this ticket...");
+        drawText.setText("");
         btnNext.setVisibility(View.VISIBLE);
+
+        workExecutor.execute(() -> {
+            ResultRepository.Outcome o = repository.find(hint, series);
+            runOnUiThread(() -> {
+                if (id != scanId) return; // a newer scan has started
+                showOutcome(o, series, number);
+            });
+        });
+    }
+
+    private void showOutcome(ResultRepository.Outcome o, String series, String number) {
+        if (o.result == null) {
+            verdictText.setTextColor(ContextCompat.getColor(this, R.color.muted));
+            if (o.notYet) {
+                verdictText.setText("Result for " + o.draw.describe()
+                        + " is not out yet. Draws are at 3 PM; results usually by 4:30 PM.");
+            } else {
+                verdictText.setText(o.problem);
+            }
+            return;
+        }
+        ResultData r = o.result;
+        TicketChecker.Verdict v = TicketChecker.check(r, series, number);
+        verdictText.setTextColor(ContextCompat.getColor(this, v.won ? R.color.win : R.color.lose));
+        verdictText.setText(v.message);
+
+        StringBuilder info = new StringBuilder(o.draw.describe());
+        info.append("\nSource: ").append(r.source);
+        if (r.disputed) {
+            info.append("\nWarning: ").append(r.confirmedBy)
+                    .append(" shows a different 1st prize. Confirm with the official result.");
+        } else if (!r.confirmedBy.isEmpty()) {
+            info.append(", matches ").append(r.confirmedBy);
+        } else {
+            info.append(" (only one source available right now)");
+        }
+        drawText.setText(info.toString());
     }
 
     private void resume() {
         paused = false;
         lastOcr = null;
         ocrHits = 0;
+        seenDraw = new Draw();
+        seenDrawAt = 0;
+        scanId++;
+        drawText.setText("");
         numberText.setText(R.string.waiting);
         verdictText.setText("");
         rawText.setText("");
@@ -258,48 +300,34 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void askManual() {
-        EditText input = new EditText(this);
-        input.setHint("e.g. PA 123456");
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        EditText ticketInput = new EditText(this);
+        ticketInput.setHint("Ticket, e.g. KU 662632");
+        ticketInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        EditText drawInput = new EditText(this);
+        drawInput.setHint("Draw (optional), e.g. KR-779");
+        drawInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (20 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad / 2, pad, 0);
+        box.addView(ticketInput);
+        box.addView(drawInput);
+
         new AlertDialog.Builder(this)
                 .setTitle(R.string.type_number)
-                .setView(input)
+                .setView(box)
                 .setPositiveButton("Check", (d, w) -> {
-                    String s = input.getText().toString();
-                    String[] ticket = TicketChecker.extract(s);
-                    if (ticket != null) {
-                        showTicket(ticket[0], ticket[1], "Typed in");
-                    } else {
-                        Toast.makeText(this, "Enter 2 letters and 6 digits, like PA 123456",
+                    String[] ticket = TicketChecker.extract(ticketInput.getText().toString());
+                    if (ticket == null) {
+                        Toast.makeText(this, "Enter 2 letters and 6 digits, like KU 662632",
                                 Toast.LENGTH_LONG).show();
+                        return;
                     }
+                    showTicket(ticket[0], ticket[1], "Typed in",
+                            Draw.find(drawInput.getText().toString()));
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
-    }
-
-    private void importPdf(Uri uri) {
-        if (uri == null) return;
-        Toast.makeText(this, "Reading result...", Toast.LENGTH_SHORT).show();
-        workExecutor.execute(() -> {
-            String msg;
-            try (InputStream in = getContentResolver().openInputStream(uri)) {
-                String text = ResultStore.pdfToText(this, in);
-                if (ResultStore.looksLikeResult(text)) {
-                    ResultStore.save(this, text);
-                    msg = "Loaded: " + TicketChecker.title(text);
-                } else {
-                    msg = "That PDF does not look like a lottery result.";
-                }
-            } catch (Exception e) {
-                msg = "Could not read the PDF: " + e.getMessage();
-            }
-            final String m = msg;
-            runOnUiThread(() -> {
-                Toast.makeText(this, m, Toast.LENGTH_LONG).show();
-                refreshDraw();
-            });
-        });
     }
 
     private static String shorten(String s) {
